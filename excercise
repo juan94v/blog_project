@@ -1,0 +1,87 @@
+### Proyecto: Rails Background & Cache Lab
+# Base del proyecto para practicar Sidekiq, ActiveJob y Redis Cache
+
+# Gemfile
+
+gem 'sidekiq'
+gem 'redis'
+gem 'sidekiq-scheduler'
+
+# config/application.rb
+config.active_job.queue_adapter = :sidekiq
+
+# config/routes.rb
+require 'sidekiq/web'
+mount Sidekiq::Web => '/sidekiq'
+
+# app/jobs/hard_job.rb
+class HardJob < ApplicationJob
+  queue_as :default
+
+  def perform(name)
+    sleep 5
+    Rails.logger.info "Processed job for #{name}"
+  end
+end
+
+# app/jobs/failing_job.rb
+class FailingJob < ApplicationJob
+  queue_as :default
+
+  def perform
+    raise StandardError, "This job always fails"
+  end
+end
+
+# app/jobs/cache_posts_job.rb
+class CachePostsJob < ApplicationJob
+  queue_as :default
+
+  def perform
+    posts = Post.order(views: :desc).limit(5)
+    Rails.cache.write("popular_posts", posts)
+  end
+end
+
+# app/controllers/posts_controller.rb
+class PostsController < ApplicationController
+  def index
+    @posts = Rails.cache.fetch("popular_posts", expires_in: 10.minutes) do
+      Post.order(views: :desc).limit(5)
+    end
+  end
+end
+
+# config/initializers/sidekiq.rb
+Sidekiq.configure_server do |config|
+  config.redis = { url: 'redis://localhost:6379/0' }
+end
+
+Sidekiq.configure_client do |config|
+  config.redis = { url: 'redis://localhost:6379/0' }
+end
+
+# config/sidekiq.yml
+:concurrency: 5
+:schedule:
+  cache_posts:
+    cron: "*/5 * * * *"
+    class: "CachePostsJob"
+    queue: default
+
+# app/models/post.rb
+class Post < ApplicationRecord
+end
+
+# db/migrate/..._create_posts.rb
+class CreatePosts < ActiveRecord::Migration[7.0]
+  def change
+    create_table :posts do |t|
+      t.string :title
+      t.text :content
+      t.integer :views, default: 0
+
+      t.timestamps
+    end
+  end
+end
